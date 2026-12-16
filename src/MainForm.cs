@@ -10,6 +10,11 @@ namespace CamMgr
     public class MainForm : Form
     {
         private const int DEFAULT_WIDTH = 440;
+        private const int VALUE_LABEL_WIDTH = 170;
+
+        // OBSBOT Tiny firmware reports Tilt -90..90 but silently ignores +/-90; +/-85 reaches the physical stops.
+        // The Tilt slider range is clamped to this so the value shown is always the value actually sent.
+        private const int TILT_SAFE_LIMIT = 85;
 
         // UI Controls - Header & Core
         private Panel pnlCam;
@@ -59,12 +64,16 @@ namespace CamMgr
         private ToolStripStatusLabel statusLabel;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
+        private ToolStripMenuItem trayPrivacyItem;
         private Timer autoRefreshTimer;
 
         // State
         private bool isExpanded = false;
         private bool isPrivacyModeActive = false;
-        private bool isAutoSizing = true;
+        private bool isAutoSizing = true;      // true = window height follows content
+        private bool isUserResizing = false;   // true while the user drags a window edge
+        private Size sizeAtResizeBegin;
+        private bool isInitializing = true;    // suppresses SaveSettings until startup is complete
         private bool isUpdatingUi = false;
         private List<CameraDevice> cameras = new List<CameraDevice>();
         private CameraDevice selectedCamera = null;
@@ -75,6 +84,13 @@ namespace CamMgr
             appSettings = AppSettings.Load();
             InitializeUi();
             LoadCameras();
+            isInitializing = false;
+
+            // Persist the auto-selected camera so CLI actions (--reset/--privacy) target the same device.
+            if (string.IsNullOrEmpty(appSettings.Camera) && selectedCamera != null)
+            {
+                SaveSettings();
+            }
         }
 
         private void InitializeUi()
@@ -291,7 +307,8 @@ namespace CamMgr
             // System Tray Menu & Icon
             trayMenu = new ContextMenuStrip();
             trayMenu.Items.Add("🎯 Reset Zoom to 0", null, (s, e) => ResetZoomToZero());
-            trayMenu.Items.Add("🙈 Privacy Mode (Point Down)", null, (s, e) => TogglePrivacyMode());
+            trayPrivacyItem = new ToolStripMenuItem("🙈 Privacy Mode (Point Down)", null, (s, e) => TogglePrivacyMode());
+            trayMenu.Items.Add(trayPrivacyItem);
             trayMenu.Items.Add("Center Pan & Tilt", null, (s, e) => CenterPanTilt());
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Open Window", null, (s, e) => RestoreFromTray());
@@ -319,6 +336,8 @@ namespace CamMgr
             autoRefreshTimer.Start();
 
             this.Resize += MainForm_Resize;
+            this.ResizeBegin += MainForm_ResizeBegin;
+            this.ResizeEnd += MainForm_ResizeEnd;
             this.FormClosing += MainForm_FormClosing;
 
             isAutoSizing = true;
@@ -329,19 +348,23 @@ namespace CamMgr
         private void ApplyLoadedSettings()
         {
             if (appSettings == null) return;
-            if (appSettings.Width >= 380 && appSettings.Height >= 280)
-            {
-                this.Size = new Size(appSettings.Width, appSettings.Height);
-                isAutoSizing = false;
-            }
+
             chkAlwaysOnTop.Checked = appSettings.TopMost;
             chkMinimizeToTray.Checked = appSettings.MinimizeToTray;
             this.TopMost = appSettings.TopMost;
 
-            if (appSettings.Expanded)
+            isExpanded = appSettings.Expanded;
+            UpdateToggleMoreText();
+
+            // Width and height are restored independently; a height of 0 means "auto-size to content".
+            int width = appSettings.Width >= this.MinimumSize.Width ? appSettings.Width : this.Width;
+            int height = this.Height;
+            if (appSettings.Height >= this.MinimumSize.Height)
             {
-                ToggleMoreControls();
+                height = appSettings.Height;
+                isAutoSizing = false; // must be set before resizing so layout doesn't override the saved height
             }
+            this.Size = new Size(width, height);
         }
 
         private void BuildPanTiltControls()
@@ -366,26 +389,24 @@ namespace CamMgr
             btnCenterPanTilt.Click += (s, e) => CenterPanTilt();
 
             lblPanTitle = new Label { Text = "Pan", AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            lblPanVal = new Label { Text = "0", AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(108, 117, 125) };
+            lblPanVal = CreateValueLabel("0");
             trackPan = new TrackBar { Height = 42, Minimum = -130, Maximum = 130, TickStyle = TickStyle.None };
             trackPan.Scroll += (s, e) =>
             {
                 if (isUpdatingUi || selectedCamera == null) return;
                 WebcamController.SetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Pan, trackPan.Value);
-                lblPanVal.Text = string.Format("{0} ({1} to {2})", trackPan.Value, trackPan.Minimum, trackPan.Maximum);
+                lblPanVal.Text = FormatSliderValue(trackPan.Value, trackPan);
             };
 
             lblTiltTitle = new Label { Text = "Tilt", AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            lblTiltVal = new Label { Text = "0", AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(108, 117, 125) };
-            trackTilt = new TrackBar { Height = 42, Minimum = -90, Maximum = 90, TickStyle = TickStyle.None };
+            lblTiltVal = CreateValueLabel("0");
+            trackTilt = new TrackBar { Height = 42, Minimum = -TILT_SAFE_LIMIT, Maximum = TILT_SAFE_LIMIT, TickStyle = TickStyle.None };
             trackTilt.Scroll += (s, e) =>
             {
                 if (isUpdatingUi || selectedCamera == null) return;
-                int val = trackTilt.Value;
-                if (val < -85) val = -85;
-                if (val > 85) val = 85;
-                WebcamController.SetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Tilt, val);
-                lblTiltVal.Text = string.Format("{0} ({1} to {2})", trackTilt.Value, trackTilt.Minimum, trackTilt.Maximum);
+                // Slider range is already clamped to +/-TILT_SAFE_LIMIT in ConfigureSlider
+                WebcamController.SetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Tilt, trackTilt.Value);
+                lblTiltVal.Text = FormatSliderValue(trackTilt.Value, trackTilt);
             };
 
             pnlPanTilt.Controls.Add(lblPtzHeader);
@@ -422,13 +443,13 @@ namespace CamMgr
                 trackExposure.Enabled = !chkAutoExposure.Checked;
             };
 
-            lblExposureVal = new Label { Text = "-5", AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(108, 117, 125) };
+            lblExposureVal = CreateValueLabel("-5");
             trackExposure = new TrackBar { Height = 42, Minimum = -13, Maximum = -2, TickStyle = TickStyle.None };
             trackExposure.Scroll += (s, e) =>
             {
                 if (isUpdatingUi || selectedCamera == null) return;
                 WebcamController.SetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Exposure, trackExposure.Value, CameraControlFlags.Manual);
-                lblExposureVal.Text = string.Format("{0} ({1} to {2})", trackExposure.Value, trackExposure.Minimum, trackExposure.Maximum);
+                lblExposureVal.Text = FormatSliderValue(trackExposure.Value, trackExposure);
             };
 
             lblFocusHeader = new Label
@@ -453,13 +474,13 @@ namespace CamMgr
                 trackFocus.Enabled = !chkAutoFocus.Checked;
             };
 
-            lblFocusVal = new Label { Text = "0", AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(108, 117, 125) };
+            lblFocusVal = CreateValueLabel("0");
             trackFocus = new TrackBar { Height = 42, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None };
             trackFocus.Scroll += (s, e) =>
             {
                 if (isUpdatingUi || selectedCamera == null) return;
                 WebcamController.SetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Focus, trackFocus.Value, CameraControlFlags.Manual);
-                lblFocusVal.Text = string.Format("{0} ({1} to {2})", trackFocus.Value, trackFocus.Minimum, trackFocus.Maximum);
+                lblFocusVal.Text = FormatSliderValue(trackFocus.Value, trackFocus);
             };
 
             pnlExpFocus.Controls.Add(lblExpHeader);
@@ -539,10 +560,15 @@ namespace CamMgr
                 pnlExpFocus.Visible = false;
             }
 
-            if (isAutoSizing)
+            // Never fight the user's drag, and never resize a maximized/minimized window.
+            if (isAutoSizing && !isUserResizing && this.WindowState == FormWindowState.Normal)
             {
                 int neededHeight = lastY + statusStrip.Height + 14;
-                this.ClientSize = new Size(this.ClientSize.Width, neededHeight);
+                if (this.ClientSize.Height != neededHeight)
+                {
+                    // Re-enters LayoutAllControls via Resize; harmless because the height then matches.
+                    this.ClientSize = new Size(this.ClientSize.Width, neededHeight);
+                }
             }
         }
 
@@ -553,13 +579,13 @@ namespace CamMgr
 
             // Pan Row
             lblPanTitle.Location = new Point(12, lblPtzHeader.Bottom + 10);
-            lblPanVal.Location = new Point(cardWidth - lblPanVal.PreferredWidth - 14, lblPanTitle.Top);
+            lblPanVal.Location = new Point(cardWidth - lblPanVal.Width - 14, lblPanTitle.Top);
             trackPan.Location = new Point(8, lblPanTitle.Bottom + 4);
             trackPan.Width = cardWidth - 16;
 
             // Tilt Row
             lblTiltTitle.Location = new Point(12, trackPan.Bottom + 6);
-            lblTiltVal.Location = new Point(cardWidth - lblTiltVal.PreferredWidth - 14, lblTiltTitle.Top);
+            lblTiltVal.Location = new Point(cardWidth - lblTiltVal.Width - 14, lblTiltTitle.Top);
             trackTilt.Location = new Point(8, lblTiltTitle.Bottom + 4);
             trackTilt.Width = cardWidth - 16;
 
@@ -571,14 +597,14 @@ namespace CamMgr
             // Exposure Row
             lblExpHeader.Location = new Point(12, 10);
             chkAutoExposure.Location = new Point(cardWidth - chkAutoExposure.PreferredSize.Width - 14, 10);
-            lblExposureVal.Location = new Point(chkAutoExposure.Left - lblExposureVal.PreferredWidth - 12, 11);
+            lblExposureVal.Location = new Point(chkAutoExposure.Left - lblExposureVal.Width - 12, 11);
             trackExposure.Location = new Point(8, lblExpHeader.Bottom + 4);
             trackExposure.Width = cardWidth - 16;
 
             // Focus Row
             lblFocusHeader.Location = new Point(12, trackExposure.Bottom + 8);
             chkAutoFocus.Location = new Point(cardWidth - chkAutoFocus.PreferredSize.Width - 14, lblFocusHeader.Top);
-            lblFocusVal.Location = new Point(chkAutoFocus.Left - lblFocusVal.PreferredWidth - 12, lblFocusHeader.Top + 1);
+            lblFocusVal.Location = new Point(chkAutoFocus.Left - lblFocusVal.Width - 12, lblFocusHeader.Top + 1);
             trackFocus.Location = new Point(8, lblFocusHeader.Bottom + 4);
             trackFocus.Width = cardWidth - 16;
 
@@ -588,10 +614,72 @@ namespace CamMgr
         private void ToggleMoreControls()
         {
             isExpanded = !isExpanded;
-            btnToggleMore.Text = isExpanded ? "▲  Fewer Controls" : "▼  More Controls (Pan, Tilt, Focus, Exposure)";
+            UpdateToggleMoreText();
 
             isAutoSizing = true;
             LayoutAllControls();
+            SaveSettings();
+        }
+
+        private void UpdateToggleMoreText()
+        {
+            btnToggleMore.Text = isExpanded ? "▲  Fewer Controls" : "▼  More Controls (Pan, Tilt, Focus, Exposure)";
+        }
+
+        private Label CreateValueLabel(string text)
+        {
+            // Fixed width + right alignment so changing text never overflows the card edge.
+            return new Label
+            {
+                Text = text,
+                AutoSize = false,
+                Width = VALUE_LABEL_WIDTH,
+                Height = 18,
+                TextAlign = ContentAlignment.TopRight,
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(108, 117, 125)
+            };
+        }
+
+        private static string FormatSliderValue(int value, TrackBar track)
+        {
+            return string.Format("{0} ({1} to {2})", value, track.Minimum, track.Maximum);
+        }
+
+        private CameraPropertyInfo GetSupportedProperty(string name)
+        {
+            if (selectedCamera == null) return null;
+            CameraPropertyInfo info;
+            if (selectedCamera.Properties.TryGetValue(name, out info) && info.IsSupported) return info;
+            return null;
+        }
+
+        // Sets a slider's range from the camera's reported range (optionally clamped), or disables it if unsupported.
+        private void ConfigureSlider(TrackBar track, Label valueLabel, CameraPropertyInfo info, int clampMin, int clampMax)
+        {
+            if (info == null)
+            {
+                track.Enabled = false;
+                valueLabel.Text = "Not supported";
+                return;
+            }
+
+            int min = Math.Max(info.Min, clampMin);
+            int max = Math.Min(info.Max, clampMax);
+            if (min >= max)
+            {
+                min = info.Min;
+                max = info.Max;
+            }
+
+            track.SetRange(min, max);
+            track.Enabled = true;
+            valueLabel.Text = FormatSliderValue(info.CurrentValue, track);
+        }
+
+        private static void SetTrackValueIfInRange(TrackBar track, int value)
+        {
+            if (value >= track.Minimum && value <= track.Maximum) track.Value = value;
         }
 
         private Bitmap CreateIconBitmap(int size)
@@ -660,65 +748,79 @@ namespace CamMgr
         private void OnCameraSelected()
         {
             selectedCamera = cboCameras.SelectedItem as CameraDevice;
+
+            // Each control is enabled independently based on what the camera actually supports,
+            // so e.g. a tilt-only camera still gets Privacy Mode and Pan/Tilt controls.
+            CameraPropertyInfo zoom = GetSupportedProperty("Zoom");
+            CameraPropertyInfo pan = GetSupportedProperty("Pan");
+            CameraPropertyInfo tilt = GetSupportedProperty("Tilt");
+            CameraPropertyInfo exposure = GetSupportedProperty("Exposure");
+            CameraPropertyInfo focus = GetSupportedProperty("Focus");
+
+            isUpdatingUi = true;
+
+            // Zoom
+            btnResetZero.Enabled = zoom != null;
+            trackZoom.Enabled = zoom != null;
+            panelZoomPresets.Enabled = zoom != null;
+            if (zoom != null)
+            {
+                trackZoom.SetRange(zoom.Min, zoom.Max);
+                lblCurrentZoom.Text = string.Format("Current Zoom: {0}", zoom.CurrentValue);
+                lblZoomRange.Text = string.Format("({0} - {1})", zoom.Min, zoom.Max);
+            }
+            else
+            {
+                lblCurrentZoom.Text = selectedCamera == null ? "Current Zoom: --" : "No zoom control";
+                lblZoomRange.Text = "";
+            }
+
+            // Privacy Mode needs motorized tilt
+            btnPrivacy.Enabled = tilt != null;
+            trayPrivacyItem.Enabled = tilt != null;
+            if (tilt == null && isPrivacyModeActive)
+            {
+                isPrivacyModeActive = false;
+                UpdatePrivacyButtonUi(false);
+            }
+
+            // Expandable controls
+            ConfigureSlider(trackPan, lblPanVal, pan, int.MinValue, int.MaxValue);
+            ConfigureSlider(trackTilt, lblTiltVal, tilt, -TILT_SAFE_LIMIT, TILT_SAFE_LIMIT);
+            btnCenterPanTilt.Enabled = pan != null || tilt != null;
+
+            ConfigureSlider(trackExposure, lblExposureVal, exposure, int.MinValue, int.MaxValue);
+            chkAutoExposure.Enabled = exposure != null && exposure.CanAuto;
+            if (exposure == null) chkAutoExposure.Checked = false;
+
+            ConfigureSlider(trackFocus, lblFocusVal, focus, int.MinValue, int.MaxValue);
+            chkAutoFocus.Enabled = focus != null && focus.CanAuto;
+            if (focus == null) chkAutoFocus.Checked = false;
+
+            isUpdatingUi = false;
+
+            LayoutAllControls();
+
             if (selectedCamera == null)
             {
-                btnResetZero.Enabled = false;
-                trackZoom.Enabled = false;
-                panelZoomPresets.Enabled = false;
-                lblCurrentZoom.Text = "Current Zoom: --";
                 statusLabel.Text = "No camera selected.";
                 return;
             }
 
-            if (!selectedCamera.SupportsZoom)
-            {
-                btnResetZero.Enabled = false;
-                trackZoom.Enabled = false;
-                panelZoomPresets.Enabled = false;
-                lblCurrentZoom.Text = "No zoom control";
-                lblZoomRange.Text = "";
-                statusLabel.Text = "Selected camera does not expose IAMCameraControl Zoom.";
-                return;
-            }
-
-            btnResetZero.Enabled = true;
-            trackZoom.Enabled = true;
-            panelZoomPresets.Enabled = true;
-
-            CameraPropertyInfo z = selectedCamera.Properties["Zoom"];
-            trackZoom.Minimum = z.Min;
-            trackZoom.Maximum = z.Max;
-            lblZoomRange.Text = string.Format("({0} - {1})", z.Min, z.Max);
-
-            // Configure expandable controls if available
-            if (selectedCamera.Properties.ContainsKey("Pan"))
-            {
-                CameraPropertyInfo p = selectedCamera.Properties["Pan"];
-                trackPan.Minimum = p.Min;
-                trackPan.Maximum = p.Max;
-            }
-            if (selectedCamera.Properties.ContainsKey("Tilt"))
-            {
-                CameraPropertyInfo t = selectedCamera.Properties["Tilt"];
-                trackTilt.Minimum = t.Min;
-                trackTilt.Maximum = t.Max;
-            }
-            if (selectedCamera.Properties.ContainsKey("Exposure"))
-            {
-                CameraPropertyInfo exp = selectedCamera.Properties["Exposure"];
-                trackExposure.Minimum = exp.Min;
-                trackExposure.Maximum = exp.Max;
-            }
-            if (selectedCamera.Properties.ContainsKey("Focus"))
-            {
-                CameraPropertyInfo foc = selectedCamera.Properties["Focus"];
-                trackFocus.Minimum = foc.Min;
-                trackFocus.Maximum = foc.Max;
-            }
-
-            LayoutAllControls();
             RefreshHardwareValues();
-            statusLabel.Text = "Ready. Camera: " + selectedCamera.Name;
+
+            if (zoom == null && pan == null && tilt == null && exposure == null && focus == null)
+            {
+                statusLabel.Text = "Selected camera exposes no hardware controls (virtual camera?).";
+            }
+            else if (zoom == null)
+            {
+                statusLabel.Text = "Selected camera does not expose IAMCameraControl Zoom.";
+            }
+            else
+            {
+                statusLabel.Text = "Ready. Camera: " + selectedCamera.Name;
+            }
         }
 
         public void ResetZoomToZero()
@@ -779,11 +881,13 @@ namespace CamMgr
             {
                 btnPrivacy.Text = "👀  Resume View (Tilt Up)";
                 btnPrivacy.BackColor = Color.FromArgb(25, 135, 84); // Success green
+                trayPrivacyItem.Text = "👀 Resume View (Tilt Up)";
             }
             else
             {
                 btnPrivacy.Text = "🙈  Privacy Mode (Point Down)";
                 btnPrivacy.BackColor = Color.FromArgb(73, 80, 87); // Sleek dark slate
+                trayPrivacyItem.Text = "🙈 Privacy Mode (Point Down)";
             }
         }
 
@@ -814,67 +918,72 @@ namespace CamMgr
 
         private void RefreshHardwareValues()
         {
-            if (selectedCamera == null || !selectedCamera.SupportsZoom) return;
+            if (selectedCamera == null) return;
 
             isUpdatingUi = true;
-
-            // Zoom
-            int curZoom;
-            CameraControlFlags zFlags;
-            if (WebcamController.GetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Zoom, out curZoom, out zFlags))
+            try
             {
-                lblCurrentZoom.Text = string.Format("Current Zoom: {0}", curZoom);
-                if (curZoom >= trackZoom.Minimum && curZoom <= trackZoom.Maximum)
+                int val;
+                CameraControlFlags flags;
+
+                // Zoom
+                if (ReadSupportedControl("Zoom", CameraControlProperty.Zoom, out val, out flags))
                 {
-                    trackZoom.Value = curZoom;
+                    lblCurrentZoom.Text = string.Format("Current Zoom: {0}", val);
+                    SetTrackValueIfInRange(trackZoom, val);
+                }
+
+                // Pan & Tilt
+                if (ReadSupportedControl("Pan", CameraControlProperty.Pan, out val, out flags))
+                {
+                    lblPanVal.Text = FormatSliderValue(val, trackPan);
+                    SetTrackValueIfInRange(trackPan, val);
+                }
+                if (ReadSupportedControl("Tilt", CameraControlProperty.Tilt, out val, out flags))
+                {
+                    lblTiltVal.Text = FormatSliderValue(val, trackTilt);
+                    SetTrackValueIfInRange(trackTilt, val);
+
+                    // Sync privacy mode button with hardware tilt angle (-70 or lower is pointing down)
+                    bool isDown = val <= -70;
+                    if (isDown != isPrivacyModeActive)
+                    {
+                        isPrivacyModeActive = isDown;
+                        UpdatePrivacyButtonUi(isDown);
+                    }
+                }
+
+                // Exposure
+                if (ReadSupportedControl("Exposure", CameraControlProperty.Exposure, out val, out flags))
+                {
+                    lblExposureVal.Text = FormatSliderValue(val, trackExposure);
+                    SetTrackValueIfInRange(trackExposure, val);
+                    chkAutoExposure.Checked = (flags & CameraControlFlags.Auto) != 0;
+                    trackExposure.Enabled = !chkAutoExposure.Checked;
+                }
+
+                // Focus
+                if (ReadSupportedControl("Focus", CameraControlProperty.Focus, out val, out flags))
+                {
+                    lblFocusVal.Text = FormatSliderValue(val, trackFocus);
+                    SetTrackValueIfInRange(trackFocus, val);
+                    chkAutoFocus.Checked = (flags & CameraControlFlags.Auto) != 0;
+                    trackFocus.Enabled = !chkAutoFocus.Checked;
                 }
             }
-
-            // Pan & Tilt
-            int curPan, curTilt;
-            CameraControlFlags pFlags, tFlags;
-            if (WebcamController.GetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Pan, out curPan, out pFlags))
+            finally
             {
-                lblPanVal.Text = string.Format("{0} ({1} to {2})", curPan, trackPan.Minimum, trackPan.Maximum);
-                if (curPan >= trackPan.Minimum && curPan <= trackPan.Maximum) trackPan.Value = curPan;
+                isUpdatingUi = false;
             }
-            if (WebcamController.GetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Tilt, out curTilt, out tFlags))
-            {
-                lblTiltVal.Text = string.Format("{0} ({1} to {2})", curTilt, trackTilt.Minimum, trackTilt.Maximum);
-                if (curTilt >= trackTilt.Minimum && curTilt <= trackTilt.Maximum) trackTilt.Value = curTilt;
+        }
 
-                // Sync privacy mode button with hardware tilt angle (-70 or lower is pointing down)
-                bool isDown = curTilt <= -70;
-                if (isDown != isPrivacyModeActive)
-                {
-                    isPrivacyModeActive = isDown;
-                    UpdatePrivacyButtonUi(isDown);
-                }
-            }
-
-            // Exposure
-            int curExp;
-            CameraControlFlags expFlags;
-            if (WebcamController.GetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Exposure, out curExp, out expFlags))
-            {
-                lblExposureVal.Text = string.Format("{0} ({1} to {2})", curExp, trackExposure.Minimum, trackExposure.Maximum);
-                if (curExp >= trackExposure.Minimum && curExp <= trackExposure.Maximum) trackExposure.Value = curExp;
-                chkAutoExposure.Checked = (expFlags & CameraControlFlags.Auto) != 0;
-                trackExposure.Enabled = !chkAutoExposure.Checked;
-            }
-
-            // Focus
-            int curFocus;
-            CameraControlFlags focFlags;
-            if (WebcamController.GetCameraControl(selectedCamera.MonikerString, CameraControlProperty.Focus, out curFocus, out focFlags))
-            {
-                lblFocusVal.Text = string.Format("{0} ({1} to {2})", curFocus, trackFocus.Minimum, trackFocus.Maximum);
-                if (curFocus >= trackFocus.Minimum && curFocus <= trackFocus.Maximum) trackFocus.Value = curFocus;
-                chkAutoFocus.Checked = (focFlags & CameraControlFlags.Auto) != 0;
-                trackFocus.Enabled = !chkAutoFocus.Checked;
-            }
-
-            isUpdatingUi = false;
+        // Only queries the hardware for properties the camera reported as supported (avoids pointless COM binds).
+        private bool ReadSupportedControl(string name, CameraControlProperty prop, out int value, out CameraControlFlags flags)
+        {
+            value = 0;
+            flags = CameraControlFlags.None;
+            if (GetSupportedProperty(name) == null) return false;
+            return WebcamController.GetCameraControl(selectedCamera.MonikerString, prop, out value, out flags);
         }
 
         private void FlashButtonSuccess()
@@ -893,15 +1002,37 @@ namespace CamMgr
 
         private void MainForm_Resize(object sender, EventArgs e)
         {
-            if (chkMinimizeToTray.Checked && this.WindowState == FormWindowState.Minimized)
+            if (this.WindowState == FormWindowState.Minimized)
             {
-                this.Hide();
-                trayIcon.ShowBalloonTip(1500, "Webcam Zoom Manager", "Running in tray. Right-click to Reset Zoom anytime.", ToolTipIcon.Info);
+                if (chkMinimizeToTray.Checked)
+                {
+                    this.Hide();
+                    trayIcon.ShowBalloonTip(1500, "Webcam Zoom Manager", "Running in tray. Right-click to Reset Zoom anytime.", ToolTipIcon.Info);
+                }
                 return;
             }
 
-            // User resized via drag handle
-            isAutoSizing = false;
+            // Fires for user drags, maximize/restore and our own auto-size; just re-flow the controls.
+            // Whether the user took over sizing is decided in ResizeEnd.
+            LayoutAllControls();
+        }
+
+        private void MainForm_ResizeBegin(object sender, EventArgs e)
+        {
+            // ResizeBegin also fires when the window is merely moved; ResizeEnd compares sizes to tell them apart.
+            isUserResizing = true;
+            sizeAtResizeBegin = this.Size;
+        }
+
+        private void MainForm_ResizeEnd(object sender, EventArgs e)
+        {
+            isUserResizing = false;
+            if (this.Size != sizeAtResizeBegin)
+            {
+                // User dragged an edge: stop auto-sizing and remember their size.
+                isAutoSizing = false;
+                SaveSettings();
+            }
             LayoutAllControls();
         }
 
@@ -915,6 +1046,8 @@ namespace CamMgr
 
         private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
         {
+            SaveSettings();
+
             if (chkMinimizeToTray.Checked && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
@@ -924,16 +1057,23 @@ namespace CamMgr
 
             autoRefreshTimer.Stop();
             trayIcon.Visible = false;
+            trayIcon.Dispose();
         }
 
         private void SaveSettings()
         {
-            if (appSettings == null) return;
-            appSettings.Camera = selectedCamera != null ? selectedCamera.Name : "";
+            // During startup, applying loaded settings fires CheckedChanged etc. before a camera is selected;
+            // saving then would wipe the stored camera.
+            if (appSettings == null || isInitializing) return;
+
+            if (selectedCamera != null) appSettings.Camera = selectedCamera.Name;
             appSettings.TopMost = chkAlwaysOnTop.Checked;
             appSettings.MinimizeToTray = chkMinimizeToTray.Checked;
-            appSettings.Width = this.Width;
-            appSettings.Height = this.Height;
+
+            // Save the normal (non-maximized/minimized) size; height 0 means "auto-size to content".
+            Size normalSize = this.WindowState == FormWindowState.Normal ? this.Size : this.RestoreBounds.Size;
+            appSettings.Width = normalSize.Width;
+            appSettings.Height = isAutoSizing ? 0 : normalSize.Height;
             appSettings.Expanded = isExpanded;
             appSettings.Save();
         }

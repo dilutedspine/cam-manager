@@ -9,6 +9,7 @@ namespace CamMgr
         public string Camera { get; set; }
         public bool TopMost { get; set; }
         public bool MinimizeToTray { get; set; }
+        // Outer window size in pixels. 0 means "auto-size to fit the content".
         public int Width { get; set; }
         public int Height { get; set; }
         public bool Expanded { get; set; }
@@ -41,8 +42,8 @@ namespace CamMgr
             Camera = "";
             TopMost = false;
             MinimizeToTray = false;
-            Width = 440;
-            Height = 360;
+            Width = 0;
+            Height = 0;
             Expanded = false;
         }
 
@@ -66,19 +67,25 @@ namespace CamMgr
                 catch { }
             }
 
-            if (!File.Exists(SettingsFilePath))
+            return Load(SettingsFilePath);
+        }
+
+        public static AppSettings Load(string path)
+        {
+            var settings = new AppSettings();
+            if (!File.Exists(path))
             {
                 return settings;
             }
 
             try
             {
-                string json = File.ReadAllText(SettingsFilePath);
+                string json = File.ReadAllText(path);
                 settings.Camera = ExtractJsonString(json, "camera");
                 settings.TopMost = ExtractJsonBool(json, "topMost", false);
                 settings.MinimizeToTray = ExtractJsonBool(json, "minimizeToTray", false);
-                settings.Width = ExtractJsonInt(json, "width", 440);
-                settings.Height = ExtractJsonInt(json, "height", 360);
+                settings.Width = ExtractJsonInt(json, "width", 0);
+                settings.Height = ExtractJsonInt(json, "height", 0);
                 settings.Expanded = ExtractJsonBool(json, "expanded", false);
             }
             catch { }
@@ -87,6 +94,11 @@ namespace CamMgr
         }
 
         public void Save()
+        {
+            Save(SettingsFilePath);
+        }
+
+        public void Save(string path)
         {
             try
             {
@@ -99,7 +111,7 @@ namespace CamMgr
                     Height,
                     Expanded.ToString().ToLowerInvariant()
                 );
-                File.WriteAllText(SettingsFilePath, json);
+                File.WriteAllText(path, json);
 
                 // Clean up any legacy settings.txt if still in app directory
                 string legacyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.txt");
@@ -149,9 +161,10 @@ namespace CamMgr
 
         private static string ExtractJsonString(string json, string key)
         {
-            string pattern = "\"" + key + "\":\\s*\"([^\"]*)\"";
+            // Capture the raw string body, allowing escaped characters such as \" and \\
+            string pattern = "\"" + key + "\":\\s*\"((?:[^\"\\\\]|\\\\.)*)\"";
             Match match = Regex.Match(json, pattern);
-            return match.Success ? match.Groups[1].Value : "";
+            return match.Success ? UnescapeJson(match.Groups[1].Value) : "";
         }
 
         private static bool ExtractJsonBool(string json, string key, bool defaultVal)
@@ -163,14 +176,21 @@ namespace CamMgr
 
         private static int ExtractJsonInt(string json, string key, int defaultVal)
         {
-            string pattern = "\"" + key + "\":\\s*(\\d+)";
+            string pattern = "\"" + key + "\":\\s*(-?\\d+)";
             Match match = Regex.Match(json, pattern);
-            return match.Success ? int.Parse(match.Groups[1].Value) : defaultVal;
+            int val;
+            if (match.Success && int.TryParse(match.Groups[1].Value, out val)) return val;
+            return defaultVal;
         }
 
         private static string EscapeJson(string s)
         {
             return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        private static string UnescapeJson(string s)
+        {
+            return Regex.Replace(s, @"\\(.)", "$1");
         }
     }
 }
