@@ -371,6 +371,7 @@ namespace CamMgr
             lblPtzHeader = new Label
             {
                 Text = "Pan & Tilt",
+                UseMnemonic = false, // otherwise "&" is treated as a shortcut-key marker and hidden
                 AutoSize = true,
                 Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(13, 110, 253)
