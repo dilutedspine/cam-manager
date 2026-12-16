@@ -38,6 +38,11 @@ namespace CamMgr
             get { return Properties.ContainsKey("Zoom") && Properties["Zoom"].IsSupported; }
         }
 
+        public bool SupportsTilt
+        {
+            get { return Properties.ContainsKey("Tilt") && Properties["Tilt"].IsSupported; }
+        }
+
         public CameraDevice()
         {
             Properties = new Dictionary<string, CameraPropertyInfo>(StringComparer.OrdinalIgnoreCase);
@@ -67,7 +72,15 @@ namespace CamMgr
 
             try
             {
-                devEnumObj = Activator.CreateInstance(srvType);
+                try
+                {
+                    devEnumObj = Activator.CreateInstance(srvType);
+                }
+                catch (COMException)
+                {
+                    // DirectShow device enumerator not registered (e.g. minimal Windows Server images)
+                    return cameras;
+                }
                 ICreateDevEnum devEnum = devEnumObj as ICreateDevEnum;
                 if (devEnum == null) return cameras;
 
@@ -315,9 +328,7 @@ namespace CamMgr
             }
 
             CameraPropertyInfo zoomInfo = camera.Properties["Zoom"];
-            int targetZoom = 0;
-            if (targetZoom < zoomInfo.Min) targetZoom = zoomInfo.Min;
-            if (targetZoom > zoomInfo.Max) targetZoom = zoomInfo.DefaultValue;
+            int targetZoom = CameraLogic.GetZoomResetTarget(zoomInfo.Min, zoomInfo.Max);
 
             bool success = SetCameraControl(camera.MonikerString, CameraControlProperty.Zoom, targetZoom, CameraControlFlags.Manual);
             if (success)
@@ -366,7 +377,7 @@ namespace CamMgr
                 return false;
             }
 
-            if (!camera.Properties.ContainsKey("Tilt") || !camera.Properties["Tilt"].IsSupported)
+            if (!camera.SupportsTilt)
             {
                 statusMessage = "Camera does not support motorized Tilt for privacy mode.";
                 return false;
@@ -374,11 +385,7 @@ namespace CamMgr
 
             // Note: OBSBOT Tiny firmware reports Min=-90 in DirectShow, but its physical stop is -84°.
             // The camera firmware silently ignores -90 as out-of-range, but -85 drives it to its full downward limit.
-            int minTilt = -85;
-            if (camera.Properties["Tilt"].Min > -85)
-            {
-                minTilt = camera.Properties["Tilt"].Min;
-            }
+            int minTilt = CameraLogic.GetPrivacyTiltTarget(camera.Properties["Tilt"].Min);
 
             bool tiltOk = SetCameraControl(camera.MonikerString, CameraControlProperty.Tilt, minTilt, CameraControlFlags.Manual);
 

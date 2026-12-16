@@ -1,0 +1,61 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Uses the C# 5 compiler that ships with .NET Framework 4.x on Windows (no SDK needed),
+    # which also enforces the project's C# 5 language constraint.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: .\build.bat
+
+      - name: Unit tests
+        shell: cmd
+        run: .\test.bat
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item CamMgr.exe, README.md, ResetZoom.bat, CreateDesktopShortcut.ps1 dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamMgr
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    # Push a tag like v1.0.0 to publish a GitHub Release with a zip attached.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CamMgr
+          path: CamMgr
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd CamMgr && zip -r "../CamMgr-$TAG.zip" .)
+          gh release create "$TAG" "CamMgr-$TAG.zip" --repo "$GITHUB_REPOSITORY" --title "CamMgr $TAG" --generate-notes

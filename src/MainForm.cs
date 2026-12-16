@@ -12,9 +12,8 @@ namespace CamMgr
         private const int DEFAULT_WIDTH = 440;
         private const int VALUE_LABEL_WIDTH = 170;
 
-        // OBSBOT Tiny firmware reports Tilt -90..90 but silently ignores +/-90; +/-85 reaches the physical stops.
-        // The Tilt slider range is clamped to this so the value shown is always the value actually sent.
-        private const int TILT_SAFE_LIMIT = 85;
+        // The Tilt slider range is clamped to +/-TiltSafeLimit so the value shown is always the value actually sent.
+        private const int TILT_SAFE_LIMIT = CameraLogic.TiltSafeLimit;
 
         // UI Controls - Header & Core
         private Panel pnlCam;
@@ -643,7 +642,7 @@ namespace CamMgr
 
         private static string FormatSliderValue(int value, TrackBar track)
         {
-            return string.Format("{0} ({1} to {2})", value, track.Minimum, track.Maximum);
+            return CameraLogic.FormatSliderValue(value, track.Minimum, track.Maximum);
         }
 
         private CameraPropertyInfo GetSupportedProperty(string name)
@@ -664,14 +663,8 @@ namespace CamMgr
                 return;
             }
 
-            int min = Math.Max(info.Min, clampMin);
-            int max = Math.Min(info.Max, clampMax);
-            if (min >= max)
-            {
-                min = info.Min;
-                max = info.Max;
-            }
-
+            int min, max;
+            CameraLogic.ClampRange(info.Min, info.Max, clampMin, clampMax, out min, out max);
             track.SetRange(min, max);
             track.Enabled = true;
             valueLabel.Text = FormatSliderValue(info.CurrentValue, track);
@@ -714,31 +707,16 @@ namespace CamMgr
 
             cameras = WebcamController.GetCameras();
 
-            int selectedIndex = -1;
-            string savedCam = appSettings != null ? appSettings.Camera : "";
-
-            for (int i = 0; i < cameras.Count; i++)
+            foreach (CameraDevice cam in cameras)
             {
-                var cam = cameras[i];
                 cboCameras.Items.Add(cam);
-
-                if (!string.IsNullOrEmpty(savedCam) && cam.Name.Equals(savedCam, StringComparison.OrdinalIgnoreCase))
-                {
-                    selectedIndex = i;
-                }
-                else if (selectedIndex == -1 && cam.SupportsZoom)
-                {
-                    selectedIndex = i;
-                }
             }
 
-            if (selectedIndex >= 0 && selectedIndex < cboCameras.Items.Count)
+            string savedCam = appSettings != null ? appSettings.Camera : "";
+            int selectedIndex = CameraLogic.SelectGuiCameraIndex(cameras, savedCam);
+            if (selectedIndex >= 0)
             {
                 cboCameras.SelectedIndex = selectedIndex;
-            }
-            else if (cboCameras.Items.Count > 0)
-            {
-                cboCameras.SelectedIndex = 0;
             }
 
             isUpdatingUi = false;
@@ -945,7 +923,7 @@ namespace CamMgr
                     SetTrackValueIfInRange(trackTilt, val);
 
                     // Sync privacy mode button with hardware tilt angle (-70 or lower is pointing down)
-                    bool isDown = val <= -70;
+                    bool isDown = CameraLogic.IsPrivacyTilt(val);
                     if (isDown != isPrivacyModeActive)
                     {
                         isPrivacyModeActive = isDown;

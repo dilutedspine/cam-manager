@@ -14,31 +14,9 @@ namespace CamMgr
         [STAThread]
         static void Main(string[] args)
         {
-            string cliAction = null;
-            if (args != null && args.Length > 0)
-            {
-                foreach (string arg in args)
-                {
-                    string a = arg.ToLowerInvariant().Trim('-', '/');
-                    if (a == "reset" || a == "0" || a == "r" || a == "zero")
-                    {
-                        cliAction = "reset";
-                        break;
-                    }
-                    if (a == "privacy" || a == "down" || a == "sleep" || a == "mute" || a == "p")
-                    {
-                        cliAction = "privacy";
-                        break;
-                    }
-                    if (a == "resume" || a == "up" || a == "wake" || a == "unmute")
-                    {
-                        cliAction = "resume";
-                        break;
-                    }
-                }
-            }
+            CliAction cliAction = CameraLogic.ParseCliAction(args);
 
-            if (!string.IsNullOrEmpty(cliAction))
+            if (cliAction != CliAction.None)
             {
                 AttachConsole(ATTACH_PARENT_PROCESS);
                 try
@@ -49,35 +27,10 @@ namespace CamMgr
                 catch { }
 
                 var cameras = WebcamController.GetCameras();
-                CameraDevice targetCamera = null;
 
-                // Load saved camera from AppSettings in AppData
+                // Saved camera from AppSettings in AppData, else first camera with Zoom or Tilt
                 AppSettings settings = AppSettings.Load();
-                string savedCam = settings.Camera;
-
-                if (!string.IsNullOrEmpty(savedCam))
-                {
-                    foreach (var cam in cameras)
-                    {
-                        if (cam.Name.Equals(savedCam, StringComparison.OrdinalIgnoreCase))
-                        {
-                            targetCamera = cam;
-                            break;
-                        }
-                    }
-                }
-
-                if (targetCamera == null)
-                {
-                    foreach (var cam in cameras)
-                    {
-                        if (cam.SupportsZoom || cam.Properties.ContainsKey("Tilt"))
-                        {
-                            targetCamera = cam;
-                            break;
-                        }
-                    }
-                }
+                CameraDevice targetCamera = CameraLogic.SelectCliCamera(cameras, settings.Camera);
 
                 if (targetCamera == null)
                 {
@@ -89,15 +42,15 @@ namespace CamMgr
                 string msg = "";
                 bool ok = false;
 
-                if (cliAction == "reset")
+                if (cliAction == CliAction.Reset)
                 {
                     ok = WebcamController.ResetZoomToZero(targetCamera, out msg);
                 }
-                else if (cliAction == "privacy")
+                else if (cliAction == CliAction.Privacy)
                 {
                     ok = WebcamController.SetPrivacyMode(targetCamera, out msg);
                 }
-                else if (cliAction == "resume")
+                else if (cliAction == CliAction.Resume)
                 {
                     ok = WebcamController.RestoreFromPrivacyMode(targetCamera, out msg);
                 }

@@ -1,2 +1,3 @@
 *.exe
 *.pdb
+tests/bin/

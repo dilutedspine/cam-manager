@@ -58,4 +58,23 @@ No .NET SDK or Visual Studio is needed. `build.bat` compiles `src\*.cs` into `Ca
 build.bat
 ```
 
-The source must stay **C# 5 compatible**: no `$"..."` interpolation, `nameof`, `?.`, expression-bodied members, or local functions.
+The source must stay **C# 5 compatible**: no `$"..."` interpolation, `nameof`, `?.`, expression-bodied members, or local functions. Warnings are treated as errors.
+
+## 🧪 Tests
+
+```cmd
+test.bat            :: rebuilds CamMgr.exe, then builds and runs all tests
+test.bat Tilt       :: only tests whose "Fixture.Method" name contains "Tilt"
+```
+
+Tests live in `tests\` and use a tiny built-in runner (`tests\TestFramework.cs`: `[TestFixture]`, `[Test]`, `Assert`), so there are no NuGet or SDK dependencies. Pure decision logic (CLI parsing, camera selection, tilt/zoom targets, slider clamping) lives in `src\CameraLogic.cs` so it can be tested without hardware. Tests never move the camera, and settings tests use a temp folder, not your real `settings.json`.
+
+## 🔁 CI (GitHub Actions)
+
+`.github/workflows/build.yml` runs on every push to `main`, on pull requests, and on demand:
+
+1. Builds with `build.bat` on `windows-latest` (same `csc.exe` toolchain, so C# 5 is enforced).
+2. Runs `test.bat`.
+3. Uploads a `CamMgr` artifact (`CamMgr.exe`, README, `ResetZoom.bat`, `CreateDesktopShortcut.ps1`).
+
+Pushing a tag such as `v1.0.0` also publishes a GitHub Release with `CamMgr-v1.0.0.zip` attached.
