@@ -27,7 +27,7 @@ jobs:
       GITLEAKS_VERSION: 8.21.2
       UPLOAD_SARIF: ${{ github.event.repository.private && 'never' || 'always' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # gitleaks scans every commit, not just the latest
 
@@ -92,7 +92,7 @@ jobs:
     needs: security
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build
         shell: cmd
