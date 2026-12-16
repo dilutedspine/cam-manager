@@ -6,6 +6,8 @@ A small Windows app for motorized (pan/tilt/zoom) webcams. Reset zoom to 0 with 
 
 Built for the OBSBOT Tiny 2 Lite, but works with any webcam that exposes DirectShow camera controls.
 
+Inspired by [SeriousWebcamSettings](https://github.com/PatBQc/SeriousWebcamSettings) by PatBQc, a full-featured webcam settings app. CamMgr is a stripped-down take focused on a few one-click actions.
+
 ## Features
 
 - **Reset Zoom to 0**: one click; the button flashes green on success.
