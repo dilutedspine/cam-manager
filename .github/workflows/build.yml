@@ -6,14 +6,90 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 1'   # weekly (Mon 06:17 UTC) so new CodeQL rules / leaks are caught without a push
 
 permissions:
   contents: read
 
 jobs:
+  security:
+    # Gate for the build: secret scanning (gitleaks, full history) + static analysis (CodeQL).
+    # Public repo: results are uploaded to the repo's Security > Code scanning tab.
+    # Private repo: uploads need GitHub Code Security, so they're skipped automatically.
+    # Either way, any finding fails this job and the SARIF files are attached as an artifact.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload CodeQL results (public repos)
+      actions: read            # CodeQL needs to read workflow run info
+    env:
+      GITLEAKS_VERSION: 8.21.2
+      UPLOAD_SARIF: ${{ github.event.repository.private && 'never' || 'always' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # gitleaks scans every commit, not just the latest
+
+      - name: Secret scan (gitleaks)
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$tarball" "$base/$tarball"
+          curl -sSfL -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          sha256sum --ignore-missing -c checksums.txt
+          tar -xzf "$tarball" gitleaks
+          mkdir -p security-results
+          ./gitleaks git . --redact --no-banner --verbose \
+            --report-format sarif --report-path security-results/gitleaks.sarif
+
+      - name: Upload gitleaks results to code scanning
+        if: always() && env.UPLOAD_SARIF == 'always' && hashFiles('security-results/gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: security-results/gitleaks.sarif
+          category: gitleaks
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: csharp, actions   # actions = scan the workflow files themselves
+          build-mode: none             # no MSBuild project; CodeQL analyzes C# source directly
+          queries: security-extended
+
+      - name: Analyze (CodeQL)
+        uses: github/codeql-action/analyze@v4
+        with:
+          output: security-results
+          upload: ${{ env.UPLOAD_SARIF }}
+
+      - name: Fail on CodeQL findings
+        run: |
+          total=0
+          for f in security-results/*.sarif; do
+            [ "$(basename "$f")" = "gitleaks.sarif" ] && continue
+            n=$(jq '[.runs[].results[]] | length' "$f")
+            echo "$(basename "$f"): $n finding(s)"
+            jq -r '.runs[].results[] | "  [\(.level // "warning")] \(.ruleId): \(.message.text | split("\n")[0]) (\(.locations[0].physicalLocation.artifactLocation.uri):\(.locations[0].physicalLocation.region.startLine))"' "$f"
+            total=$((total + n))
+          done
+          if [ "$total" -gt 0 ]; then
+            echo "::error::CodeQL reported $total finding(s). See the security-results artifact or log above."
+            exit 1
+          fi
+
+      - name: Upload security results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-results
+          path: security-results/
+          if-no-files-found: ignore
+
   build:
     # Uses the C# 5 compiler that ships with .NET Framework 4.x on Windows (no SDK needed),
     # which also enforces the project's C# 5 language constraint.
+    needs: security
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +116,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Push a tag like v1.0.0 to publish a GitHub Release with a zip attached.
+    # Push a tag like v1.0.0 to publish a GitHub Release with CamMgr.exe and a zip attached.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
@@ -58,4 +134,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           (cd CamMgr && zip -r "../CamMgr-$TAG.zip" .)
-          gh release create "$TAG" "CamMgr-$TAG.zip" --repo "$GITHUB_REPOSITORY" --title "CamMgr $TAG" --generate-notes
+          (cd CamMgr && sha256sum CamMgr.exe) > SHA256SUMS.txt
+          sha256sum "CamMgr-$TAG.zip" >> SHA256SUMS.txt
+          gh release create "$TAG" CamMgr/CamMgr.exe "CamMgr-$TAG.zip" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --title "CamMgr $TAG" --generate-notes

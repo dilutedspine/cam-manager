@@ -4,6 +4,8 @@ A small Windows app for motorized (pan/tilt/zoom) webcams. Reset zoom to 0 with 
 
 <img src="cammgr.jpg" alt="CamMgr window" width="360">
 
+Download `CamMgr.exe` from [Releases](https://github.com/dilutedspine/cam-manager/releases). No installer; just run it.
+
 Built for the OBSBOT Tiny 2 Lite, but works with any webcam that exposes DirectShow camera controls.
 
 Inspired by [SeriousWebcamSettings](https://github.com/PatBQc/SeriousWebcamSettings) by PatBQc, a full-featured webcam settings app. CamMgr is a stripped-down take focused on a few one-click actions.
@@ -56,4 +58,10 @@ Tests are in `tests\` and use a small built-in runner, so there are no NuGet pac
 
 ## CI
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests every push to `main` and every pull request, and uploads `CamMgr.exe` as a build artifact. Pushing a tag like `v1.0.0` publishes a release with a zip attached.
+GitHub Actions (`.github/workflows/build.yml`) runs on every push to `main`, every pull request, and weekly:
+
+1. **security**: scans the full git history for leaked secrets (gitleaks) and runs CodeQL on the C# code and the workflow files. Results show up under the repo's **Security > Code scanning** tab. Any finding fails the pipeline.
+2. **build**: builds, runs the tests, and uploads `CamMgr.exe` as an artifact. Only runs if security passes.
+3. **release**: pushing a tag like `v1.0.0` publishes a GitHub Release with `CamMgr.exe`, a zip, and SHA-256 checksums.
+
+Dependabot (`.github/dependabot.yml`) opens monthly PRs to keep the actions up to date.

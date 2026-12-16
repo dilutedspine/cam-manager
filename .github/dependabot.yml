@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # Keep GitHub Actions (checkout, codeql-action, upload-artifact, ...) up to date.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
