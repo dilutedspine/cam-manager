@@ -1,4 +1,4 @@
-# CamMgr
+# Cam Manager
 
 A small Windows app for motorized (pan/tilt/zoom) webcams. Reset zoom to 0 with one click, tilt the camera down for privacy, and adjust pan, tilt, exposure and focus. It talks to the camera through DirectShow without opening the video stream, so it works mid-call while Teams, Zoom, Discord or OBS is using the camera.
 
